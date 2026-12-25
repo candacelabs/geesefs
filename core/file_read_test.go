@@ -9,13 +9,23 @@ import (
 	"github.com/yandex-cloud/geesefs/core/cfg"
 )
 
+func newReadAheadTestInode(backend *TestBackend, size uint64) *Inode {
+	flags := cfg.DefaultFlags()
+	flags.ReadAheadKB = 64
+	fs := &Goofys{flags: flags, bufferPool: NewBufferPool(1024*1024, 0)}
+	root := NewInode(fs, nil, "")
+	root.dir = &DirInodeData{cloud: backend}
+	inode := NewInode(fs, root, "test.bin")
+	inode.Attributes.Size = size
+	inode.knownSize = size
+	inode.buffers.helpers = &TestBLHelpers{}
+	return inode
+}
+
 func TestReadAheadPastEvictedPart(t *testing.T) {
 	const block = 16 * 1024
-	fs := &Goofys{flags: &cfg.FlagStorage{ReadAheadKB: 64, LargeReadCutoffKB: 1024}}
-	inode := NewInode(fs, nil, "test.bin")
+	inode := newReadAheadTestInode(&TestBackend{}, 2*block)
 	inode.CacheState = ST_MODIFIED
-	inode.Attributes.Size = 2 * block
-	inode.buffers.helpers = &TestBLHelpers{}
 
 	// An uploaded part has left RAM. Only its first block has been rewritten.
 	inode.buffers.Add(0, make([]byte, 2*block), BUF_FLUSHED_FULL, false)
@@ -51,23 +61,16 @@ func TestReadAheadServerRange(t *testing.T) {
 		{"cache miss stops before evicted bytes", true, Range{0, block}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			flags := cfg.DefaultFlags()
-			flags.ReadAheadKB = 64
-			fs := &Goofys{flags: flags, bufferPool: NewBufferPool(1024*1024, 0)}
-			root := NewInode(fs, nil, "")
 			remote := filledBuf(4*block, 42)
 			requests := make(chan Range, 1)
-			root.dir = &DirInodeData{cloud: &TestBackend{
+			backend := &TestBackend{
 				GetBlobFunc: func(in *GetBlobInput) (*GetBlobOutput, error) {
 					end := in.Start + in.Count
 					requests <- Range{in.Start, end}
 					return &GetBlobOutput{Body: io.NopCloser(bytes.NewReader(remote[in.Start:end]))}, nil
 				},
-			}}
-			inode := NewInode(fs, root, "test.bin")
-			inode.Attributes.Size = uint64(len(remote))
-			inode.knownSize = inode.Attributes.Size
-			inode.buffers.helpers = &TestBLHelpers{}
+			}
+			inode := newReadAheadTestInode(backend, uint64(len(remote)))
 			if tc.evicted {
 				inode.CacheState = ST_MODIFIED
 				inode.flushError = errors.New("unexpected multipart commit")

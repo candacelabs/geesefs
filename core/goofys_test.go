@@ -564,8 +564,8 @@ func (s *GoofysTest) TestWriteLargeTruncateMem20M(t *C) {
 }
 
 func (s *GoofysTest) TestReadAheadDuringMultipartUpload(t *C) {
-	if os.Getenv("CLOUD") != "s3" {
-		t.Skip("requires S3 multipart uploads")
+	if _, ok := s.cloud.Delegate().(*S3Backend); !ok {
+		t.Skip("only for S3")
 	}
 	const part = 5 * 1024 * 1024
 	const block = 16 * 1024
@@ -573,13 +573,12 @@ func (s *GoofysTest) TestReadAheadDuringMultipartUpload(t *C) {
 	root := s.getRoot(t)
 	backend := root.dir.cloud
 	var commits int32
-	root.dir.cloud = &TestBackend{
-		StorageBackend: backend,
-		MultipartBlobCommitFunc: func(in *MultipartBlobCommitInput) (*MultipartBlobCommitOutput, error) {
-			atomic.AddInt32(&commits, 1)
-			return backend.MultipartBlobCommit(in)
-		},
+	cloud := &TestBackend{StorageBackend: backend}
+	cloud.MultipartBlobCommitFunc = func(param *MultipartBlobCommitInput) (*MultipartBlobCommitOutput, error) {
+		atomic.AddInt32(&commits, 1)
+		return backend.MultipartBlobCommit(param)
 	}
+	root.dir.cloud = cloud
 
 	// Keep a dirty tail so the upload remains open. Evict the middle part
 	// explicitly to avoid depending on the host's memory pressure.
